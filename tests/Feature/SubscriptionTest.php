@@ -17,7 +17,7 @@ use Tests\TestCase;
  *
  * Key facts about the subscription API:
  * - POST /api/subscriptions is PUBLIC (no auth required — users pay first, then subscribe)
- * - Required fields: userId, groupId, paymentMethod (mtn|airtel), phone
+ * - Required fields: userId, groupId, paymentMethod (mobile_money|mtn|airtel), phone
  * - Price is always read from the group record (never trusted from the client)
  * - Special groups: use special_price; returns 422 if special_price is null
  * - verify-access takes phone + secretCode (password-style secret, not plan params)
@@ -236,6 +236,25 @@ class SubscriptionTest extends TestCase
             'paymentMethod' => 'visa',  // not supported
             'phone'         => '0711000090',
         ])->assertStatus(422);
+    }
+
+    public function test_unified_checkout_rejects_invalid_phone_and_reuses_legacy_pending_payment(): void
+    {
+        $user = $this->createUser('0772000091')['user'];
+        $group = $this->makeGroup();
+        $sub = $this->seedSubscription($user, ['group_id' => $group->id]);
+        Http::fake();
+
+        $this->postJson('/api/subscriptions', $this->subBody($user->id, $group->id, '1234567890', 'mobile_money'))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['phone']);
+
+        $this->postJson('/api/subscriptions', $this->subBody($user->id, $group->id, $user->phone, 'mobile_money'))
+            ->assertConflict()
+            ->assertJsonPath('existingSubscriptionId', $sub->id);
+
+        Http::assertNothingSent();
+        $this->assertDatabaseCount('subscriptions', 1);
     }
 
     // ─── Get subscriptions for user ───────────────────────────────────────

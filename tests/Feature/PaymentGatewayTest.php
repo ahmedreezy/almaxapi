@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class PaymentGatewayTest extends TestCase
@@ -271,12 +272,29 @@ class PaymentGatewayTest extends TestCase
         $this->assertNotEmpty($payment->receipt_number);
     }
 
-    public function test_relworx_collection_webhook_confirms_payment_receipt_and_package(): void
+    public static function mobileMoneyNumbers(): array
+    {
+        return [
+            'MTN' => ['0772000101', 'mtn'],
+            'Airtel' => ['0702000101', 'airtel'],
+        ];
+    }
+
+    #[DataProvider('mobileMoneyNumbers')]
+    public function test_unified_mobile_money_checkout_confirms_payment_receipt_and_package(string $phone, string $legacyMethod): void
     {
         $this->configureRelworx();
+        PaymentGatewaySetting::current()->update(['active_provider' => 'relworx']);
+        Config::set('services.relworx.collection_fee_rate', 0.03);
+        Http::fake([
+            'https://payments.relworx.com/api/mobile-money/request-payment' => Http::response([
+                'success' => true,
+                'internal_reference' => 'RWX-WEBHOOK-123',
+            ]),
+        ]);
         $user = User::create([
             'username' => 'Relworx Webhook User',
-            'phone' => '0712000101',
+            'phone' => $phone,
             'password_hash' => Hash::make('pass'),
         ]);
         $group = Group::create([
@@ -289,37 +307,36 @@ class PaymentGatewayTest extends TestCase
             'is_special' => false,
             'is_active' => true,
         ]);
-        $reference = 'ALX-relworx-webhook-success';
-        $sub = Subscription::create([
-            'user_id' => $user->id,
-            'group_id' => $group->id,
-            'odds_type' => '2',
-            'plan_type' => 'daily',
-            'payment_method' => 'mtn',
-            'phone' => $user->phone,
-            'amount' => 1000,
-            'status' => 'pending',
-            'payment_reference' => $reference,
-        ]);
-        $payment = Payment::create([
-            'subscription_id' => $sub->id,
-            'user_id' => $user->id,
-            'amount' => 1000,
-            'customer_charge_amount' => 1000,
-            'plan_type' => 'daily',
-            'payment_method' => 'mtn',
-            'phone' => $user->phone,
-            'status' => 'pending',
-            'payment_reference' => $reference,
-            'provider_request_id' => 'RWX-WEBHOOK-123',
-            'provider' => 'relworx',
-        ]);
+        $body = [
+            'userId' => $user->id,
+            'groupId' => $group->id,
+            'paymentMethod' => 'mobile_money',
+            'phone' => $phone,
+        ];
+        $response = $this->postJson('/api/subscriptions', $body)
+            ->assertCreated()
+            ->assertJsonPath('subscription.status', 'pending')
+            ->assertJsonPath('subscription.payment_method', 'mobile_money')
+            ->assertJsonPath('subscription.payment.payment_method', 'mobile_money')
+            ->assertJsonPath('quote.totalCharge', 1031);
+        $sub = Subscription::findOrFail($response->json('subscription.id'));
+        $payment = $sub->payment;
+        $reference = $response->json('paymentReference');
+
+        $this->postJson('/api/subscriptions', array_replace($body, ['paymentMethod' => $legacyMethod]))
+            ->assertConflict()
+            ->assertJsonPath('existingSubscriptionId', $sub->id);
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request['msisdn'] === '+256'.substr($phone, 1)
+            && $request['reference'] === $reference
+            && (float) $request['amount'] === 1031.0
+            && ! isset($request['network']));
         $payload = [
             'status' => 'success',
             'message' => 'Request payment completed successfully.',
             'customer_reference' => $reference,
             'internal_reference' => 'RWX-WEBHOOK-123',
-            'amount' => 1000,
+            'amount' => 1031,
             'currency' => 'UGX',
             'charge' => 30,
             'completed_at' => now()->toIso8601String(),
