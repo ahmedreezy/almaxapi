@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 /**
  * Manages the full subscription lifecycle.
@@ -29,6 +30,8 @@ use Illuminate\Support\Str;
  */
 class SubscriptionController extends Controller
 {
+    private const MOBILE_MONEY_METHODS = ['mobile_money', 'mtn', 'airtel'];
+
     /** Public: quote the server-controlled price for the currently active gateway. */
     public function quote(Request $request): JsonResponse
     {
@@ -128,8 +131,11 @@ class SubscriptionController extends Controller
         $data = $request->validate([
             'userId' => ['required', 'integer', 'exists:users,id'],
             'groupId' => ['required', 'integer', 'exists:groups,id'],
-            'paymentMethod' => ['required', 'string', 'in:mtn,airtel'],
-            'phone' => ['required', 'string', 'max:30'],
+            'paymentMethod' => ['required', 'string', Rule::in(self::MOBILE_MONEY_METHODS)],
+            'phone' => ['required', 'string', 'max:30', Rule::when(
+                $request->input('paymentMethod') === 'mobile_money',
+                ['regex:/\A07[0-9]{8}\z/']
+            )],
         ]);
 
         $user = User::findOrFail($data['userId']);
@@ -162,7 +168,7 @@ class SubscriptionController extends Controller
         $existingPending = Subscription::with(['payment', 'group'])
             ->where('user_id', $data['userId'])
             ->where('group_id', $data['groupId'])
-            ->where('payment_method', $data['paymentMethod'])
+            ->whereIn('payment_method', self::MOBILE_MONEY_METHODS)
             ->where('phone', $data['phone'])
             ->where('status', 'pending')
             ->where('created_at', '>=', now()->subSeconds($duplicateWindowSeconds))
